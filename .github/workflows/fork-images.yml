@@ -1,0 +1,58 @@
+# Our fork only: on every push to fork-release, builds the five images from that commit and publishes them to
+# ghcr.io/<owner>/chatbotx-*:<commit> for a self-hosted stack, until upstream merges our PRs.
+name: Fork images
+on:
+  push:
+    branches: [fork-release]
+
+jobs:
+  build:
+    name: Build ${{ matrix.image }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: chatbotx-builder, dockerfile: ./apps/builder/docker/Dockerfile }
+          - { image: chatbotx-worker, dockerfile: ./apps/worker/docker/Dockerfile }
+          - { image: chatbotx-realtime, dockerfile: ./apps/realtime/docker/Dockerfile }
+          - { image: chatbotx-mcp, dockerfile: ./apps/mcp-server/docker/Dockerfile }
+          - { image: chatbotx-javascript-executor, dockerfile: ./apps/javascript-executor/docker/Dockerfile }
+    steps:
+      - uses: actions/checkout@v7
+
+      # The builder compile needs more memory than the runner has (see release.yml).
+      - name: Add swap
+        if: matrix.image == 'chatbotx-builder'
+        run: |
+          sudo fallocate -l 16G /mnt/ci-build.swap
+          sudo chmod 600 /mnt/ci-build.swap
+          sudo mkswap /mnt/ci-build.swap
+          sudo swapon /mnt/ci-build.swap
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Owner in lower case
+        id: owner
+        run: echo "lc=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          push: true
+          platforms: linux/amd64
+          tags: ghcr.io/${{ steps.owner.outputs.lc }}/${{ matrix.image }}:${{ github.sha }}
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,scope=${{ matrix.image }},mode=min
